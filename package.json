@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "node scripts/download-carriers.js && node scripts/download-additional-params.js",
+    "predev": "bun scripts/download-carriers.js && bun scripts/download-additional-params.js",
     "dev": "next dev --turbopack",
-    "prebuild": "node scripts/download-carriers.js && node scripts/download-additional-params.js",
+    "prebuild": "bun scripts/download-carriers.js && bun scripts/download-additional-params.js",
     "build": "next build --turbopack",
     "start": "next start",
     "lint": "eslint",

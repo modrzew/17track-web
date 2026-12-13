@@ -5,7 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v4.4.0'
-        - 'actions/setup-node@v4.4.0'
+        - 'oven-sh/setup-bun@v2.2.0'
     '.github/workflows/docker-publish.yml':
         - 'actions/checkout@v4.4.0'
         - 'docker/build-push-action@v5.4.0'
@@ -17,11 +17,6 @@ dependencies:
         commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/setup-node@v4.4.0':
-        ref: 'v4.4.0'
-        commit: 'sha1-49933ea5288caeca8642d1e84afbd3f7d6820020'
-        owner_id: 44036562
-        repo_id: 189476904
     'docker/build-push-action@v5.4.0':
         ref: 'v5.4.0'
         commit: 'sha1-ca052bb54ab0790a636c9b5f226502c73d547a25'
@@ -37,3 +32,8 @@ dependencies:
         commit: 'sha1-c299e40c65443455700f0fdfc63efafe5b349051'
         owner_id: 5429470
         repo_id: 306769011
+    'oven-sh/setup-bun@v2.2.0':
+        ref: 'v2.2.0'
+        commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
+        owner_id: 108928776
+        repo_id: 512644635

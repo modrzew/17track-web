@@ -1,4 +1,4 @@
-npm run format
+bun run format
 git add -u
-npm run lint
-npm run type-check
+bun run lint
+bun run type-check

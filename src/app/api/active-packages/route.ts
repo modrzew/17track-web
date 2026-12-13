@@ -12,13 +12,7 @@ interface TrackListItem {
   number: string;
   carrier: number;
   package_status:
-    | 'NotFound'
-    | 'InTransit'
-    | 'PickUp'
-    | 'Undelivered'
-    | 'Delivered'
-    | 'Alert'
-    | 'Expired';
+    'NotFound' | 'InTransit' | 'PickUp' | 'Undelivered' | 'Delivered' | 'Alert' | 'Expired';
   latest_event_time: string;
   latest_event_info: string;
   tag?: string | null;

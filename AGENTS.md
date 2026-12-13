@@ -11,26 +11,26 @@ This is a Next.js 15 web application for tracking parcels using the 17Track API.
 ```bash
 # Development server (uses Turbopack)
 # Note: Automatically downloads carriers.json before starting
-npm run dev
+bun run dev
 
 # Production build
 # Note: Automatically downloads carriers.json before building
-npm run build
+bun run build
 
 # Start production server
-npm start
+bun start
 
 # Lint the codebase
-npm run lint
+bun run lint
 
 # Type check
-npm run type-check
+bun run type-check
 
 # Format code
-npm run format
+bun run format
 
 # Check code formatting
-npm run format:check
+bun run format:check
 ```
 
 ## Before Committing
@@ -38,7 +38,7 @@ npm run format:check
 Always run formatting and linting before committing changes:
 
 ```bash
-npm run format && npm run lint && npm run type-check
+bun run format && bun run lint && bun run type-check
 ```
 
 ## Docker
@@ -145,7 +145,7 @@ Example: `import { usePackages } from '@/hooks/usePackages';`
 
 ## Important Implementation Notes
 
-- **Pre-commit checks**: Always run `npm run format && npm run lint && npm run type-check` before committing
+- **Pre-commit checks**: Always run `bun run format && bun run lint && bun run type-check` before committing
 - **Turbopack**: All build commands use `--turbopack` flag
 - **Strict TypeScript**: `strict: true` in tsconfig.json - all code must be properly typed
 - **IndexedDB**: Only available client-side; check `typeof window !== 'undefined'`

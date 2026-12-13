@@ -10,6 +10,5 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - NODE_ENV=production
       - SEVENTEENTRACK_TOKEN=${SEVENTEENTRACK_TOKEN}
     restart: unless-stopped

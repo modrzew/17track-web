@@ -4,7 +4,7 @@ Web interface for tracking parcels using the 17Track API.
 
 ## Requirements
 
-- Node.js 20+
+- Bun 1+
 - 17Track API token (get from https://api.17track.net/)
 
 ## Setup
@@ -18,23 +18,23 @@ SEVENTEENTRACK_TOKEN=your_api_token_here
 Install dependencies:
 
 ```bash
-npm install
+bun install
 ```
 
 ## Development
 
 ```bash
-npm run dev         # Start development server on http://localhost:3000
-npm run type-check  # Check TypeScript types
-npm run lint        # Run linter
-npm run format      # Format code
+bun run dev         # Start development server on http://localhost:3000
+bun run type-check  # Check TypeScript types
+bun run lint        # Run linter
+bun run format      # Format code
 ```
 
 ## Production
 
 ```bash
-npm run build  # Build for production
-npm start      # Start production server
+bun run build  # Build for production
+bun start      # Start production server
 ```
 
 ## Docker
