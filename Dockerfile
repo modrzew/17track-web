@@ -28,6 +28,10 @@ COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
+# Holds the parcel database. Mount a volume here, or parcels are lost with the container.
+RUN mkdir -p /app/data
+ENV DATABASE_PATH=/app/data/tracker.db
+
 # Set proper permissions
 RUN chown -R nextjs:nextjs /app
 
@@ -40,5 +44,6 @@ ENV HOSTNAME="0.0.0.0"
 
 # Runtime environment variables (set via docker run or docker-compose)
 # SEVENTEENTRACK_TOKEN - required at runtime
+# See .env.example for the optional ones (polling interval, ntfy)
 
 CMD ["bun", "server.js"]

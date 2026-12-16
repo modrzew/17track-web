@@ -4,15 +4,15 @@ import { useState, useEffect, useCallback } from 'react';
 import type { Package, AdditionalParamValues } from '@/lib/types';
 import { track17Api, Track17Api, Track17ApiError } from '@/lib/api/track17';
 import { packageStorage } from '@/lib/cache/storage';
-import { hasAnyCacheFresh } from '@/lib/cache/ttl';
 
 export function usePackages() {
   const [packages, setPackages] = useState<Package[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
 
-  const loadPackages = useCallback(async (showLoader = true, forceRefresh = false) => {
+  const loadPackages = useCallback(async (showLoader = true) => {
     try {
       if (showLoader) setLoading(true);
       setError(null);
@@ -24,40 +24,44 @@ export function usePackages() {
         if (showLoader) setLoading(false);
       }
 
-      // 2. Check if cache is fresh (< 30 minutes old)
-      const cacheFresh = hasAnyCacheFresh(cachedPackages);
+      // 2. Always fetch from the API: the parcels we track ourselves can change at any time
+      try {
+        const response = await track17Api.getTrackList({
+          page: 1,
+          page_size: 40,
+        });
 
-      // 3. Only fetch from API if cache is stale or force refresh
-      if (!cacheFresh || forceRefresh || cachedPackages.length === 0) {
-        try {
-          const response = await track17Api.getTrackList({
-            page: 1,
-            page_size: 40,
+        if (response.accepted && response.accepted.length > 0) {
+          // Convert API response to Package objects
+          const freshPackages: Package[] = response.accepted.map(item => {
+            const pkg = Track17Api.convertTrackListItemToPackage(item);
+            // Try to preserve user-defined title and createdAt from cache
+            const cached = cachedPackages.find(p => p.trackingNumber === pkg.trackingNumber);
+            if (cached && !pkg.title) {
+              pkg.title = cached.title;
+            }
+            return pkg;
           });
 
-          if (response.accepted && response.accepted.length > 0) {
-            // Convert API response to Package objects
-            const freshPackages: Package[] = response.accepted.map(item => {
-              const pkg = Track17Api.convertTrackListItemToPackage(item);
-              // Try to preserve user-defined title and createdAt from cache
-              const cached = cachedPackages.find(p => p.trackingNumber === pkg.trackingNumber);
-              if (cached && !pkg.title) {
-                pkg.title = cached.title;
-              }
-              return pkg;
-            });
+          // Save to cache
+          await packageStorage.savePackages(freshPackages);
 
-            // Save to cache
-            await packageStorage.savePackages(freshPackages);
-            setPackages(sortPackages(freshPackages));
-          }
-        } catch (apiError) {
-          // If we have cached data, continue using it
-          if (cachedPackages.length > 0) {
-            console.warn('API fetch failed, using cached data:', apiError);
-          } else {
-            throw apiError;
-          }
+          // Without 17Track's answer, keep showing what we last knew about its parcels
+          const freshNumbers = new Set(freshPackages.map(p => p.trackingNumber));
+          const unavailable = response.partial
+            ? cachedPackages.filter(p => !p.provider && !freshNumbers.has(p.trackingNumber))
+            : [];
+          setPackages(sortPackages([...freshPackages, ...unavailable]));
+        }
+        setWarning(
+          response.partial ? '17Track is unavailable, so its parcels may be out of date.' : null
+        );
+      } catch (apiError) {
+        // If we have cached data, continue using it
+        if (cachedPackages.length > 0) {
+          console.warn('API fetch failed, using cached data:', apiError);
+        } else {
+          throw apiError;
         }
       }
     } catch (err) {
@@ -76,7 +80,7 @@ export function usePackages() {
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await loadPackages(false, true); // Force refresh
+    await loadPackages(false);
   }, [loadPackages]);
 
   const addPackage = useCallback(
@@ -102,8 +106,8 @@ export function usePackages() {
           throw new Error(rejected.error.message);
         }
 
-        // Fetch fresh data to update the list (force refresh)
-        await loadPackages(false, true);
+        // Fetch fresh data to update the list
+        await loadPackages(false);
       } catch (err) {
         const errorMessage =
           err instanceof Track17ApiError
@@ -184,48 +188,68 @@ export function usePackages() {
     }
   }, []);
 
-  const updatePackageCarrier = useCallback(async (trackingNumber: string, carrierCode: number) => {
-    try {
-      setError(null);
-
-      // Update on 17Track API
-      await track17Api.changeCarrier(trackingNumber, carrierCode);
-
-      // Update in both caches (list and details)
-      await packageStorage.updatePackage(trackingNumber, { carrierCode });
-
-      // Also update package details if it exists
+  const updatePackageCarrier = useCallback(
+    async (trackingNumber: string, carrierCode: number) => {
       try {
-        await packageStorage.updatePackageDetails(trackingNumber, { carrierCode });
-      } catch (detailsErr) {
-        // Details might not exist yet, that's okay
-        console.debug('Package details not yet cached:', detailsErr);
+        setError(null);
+
+        // Update through the API, which may also move the parcel to or from 17Track
+        const response = await track17Api.changeCarrier(trackingNumber, carrierCode);
+        if (response.rejected?.length > 0) {
+          throw new Error(response.rejected[0].error.message);
+        }
+
+        // Update in both caches (list and details)
+        await packageStorage.updatePackage(trackingNumber, { carrierCode });
+
+        // Also update package details if it exists
+        try {
+          await packageStorage.updatePackageDetails(trackingNumber, { carrierCode });
+        } catch (detailsErr) {
+          // Details might not exist yet, that's okay
+          console.debug('Package details not yet cached:', detailsErr);
+        }
+
+        // Update local state
+        setPackages(prev =>
+          prev.map(p => (p.trackingNumber === trackingNumber ? { ...p, carrierCode } : p))
+        );
+
+        // The status and latest event now come from the new carrier
+        await loadPackages(false);
+      } catch (err) {
+        const errorMessage =
+          err instanceof Track17ApiError
+            ? `Failed to update carrier: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : 'Failed to update carrier';
+        setError(errorMessage);
+        throw err;
       }
+    },
+    [loadPackages]
+  );
 
-      // Update local state
-      setPackages(prev =>
-        prev.map(p => (p.trackingNumber === trackingNumber ? { ...p, carrierCode } : p))
-      );
-    } catch (err) {
-      const errorMessage =
-        err instanceof Track17ApiError
-          ? `Failed to update carrier: ${err.message}`
-          : err instanceof Error
-            ? err.message
-            : 'Failed to update carrier';
-      setError(errorMessage);
-      throw err;
-    }
-  }, []);
-
+  // On opening the app: show the list, then move supported parcels out of 17Track
   useEffect(() => {
-    loadPackages();
+    const open = async () => {
+      await loadPackages();
+      try {
+        const { migrated } = await track17Api.syncPackages();
+        if (migrated.length > 0) await loadPackages(false);
+      } catch (syncError) {
+        console.warn('Moving packages out of 17Track failed, will retry next time:', syncError);
+      }
+    };
+    void open();
   }, [loadPackages]);
 
   return {
     packages,
     loading,
     error,
+    warning,
     refreshing,
     refresh,
     addPackage,

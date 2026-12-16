@@ -11,4 +11,14 @@ services:
       - "3000:3000"
     environment:
       - SEVENTEENTRACK_TOKEN=${SEVENTEENTRACK_TOKEN}
+      - POLL_INTERVAL_MINUTES=${POLL_INTERVAL_MINUTES:-15}
+      - NTFY_TOPIC=${NTFY_TOPIC:-}
+      - NTFY_URL=${NTFY_URL:-https://ntfy.sh}
+      - NTFY_TOKEN=${NTFY_TOKEN:-}
+      - APP_URL=${APP_URL:-}
+    volumes:
+      - tracker-data:/app/data
     restart: unless-stopped
+
+volumes:
+  tracker-data:

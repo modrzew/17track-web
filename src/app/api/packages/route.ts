@@ -1,54 +1,71 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createParcel, getParcel, listParcels } from '@/lib/server/parcels';
+import { findProvider } from '@/lib/server/providers';
+import { errorResponse, okResponse, toTrackListItem } from '@/lib/server/responses';
+import {
+  ALREADY_REGISTERED,
+  call17Track,
+  is17TrackConfigured,
+  registerWith17Track,
+} from '@/lib/server/seventeenTrack';
+import { checkParcel, waitBriefly } from '@/lib/server/tracker';
+import type { ApiResponse, GetTrackListResponse } from '@/lib/types';
 
-const API_BASE_URL = 'https://api.17track.net';
-const API_VERSION = 'v2.4';
-const API_TOKEN = process.env.SEVENTEENTRACK_TOKEN;
+async function fetch17TrackList(
+  page: number,
+  pageSize: number
+): Promise<ApiResponse<GetTrackListResponse>> {
+  if (!is17TrackConfigured()) return { code: 0, data: { accepted: [] } };
 
-// GET /api/packages - List packages
+  // Default: get packages from last 7 days
+  const now = Date.now();
+  const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+
+  return call17Track<GetTrackListResponse>('gettracklist', {
+    page,
+    page_size: pageSize,
+    created_at_min: Math.floor(sevenDaysAgo / 1000).toString(),
+    created_at_max: Math.floor(now / 1000).toString(),
+  });
+}
+
+// GET /api/packages - List packages: our own (on the first page) followed by 17Track's
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
-    const page = searchParams.get('page') || '1';
-    const pageSize = searchParams.get('page_size') || '40';
+    const page = parseInt(searchParams.get('page') || '1');
+    const pageSize = parseInt(searchParams.get('page_size') || '40');
 
-    // Default: get packages from last 7 days
-    const now = Date.now();
-    const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+    const [remote] = await Promise.allSettled([fetch17TrackList(page, pageSize)]);
 
-    const response = await fetch(`${API_BASE_URL}/track/${API_VERSION}/gettracklist`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        '17token': API_TOKEN || '',
-      },
-      body: JSON.stringify({
-        page: parseInt(page),
-        page_size: parseInt(pageSize),
-        created_at_min: Math.floor(sevenDaysAgo / 1000).toString(),
-        created_at_max: Math.floor(now / 1000).toString(),
-      }),
-    });
+    // Read after 17Track has answered, so a parcel being moved meanwhile can't be missing from both
+    const ownItems = page === 1 ? listParcels().map(toTrackListItem) : [];
 
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `HTTP ${response.status}: ${response.statusText}` },
-        { status: response.status }
-      );
+    if (remote.status === 'rejected' || remote.value.code !== 0) {
+      if (ownItems.length > 0) return okResponse({ accepted: ownItems, partial: true });
+      if (remote.status === 'rejected') throw remote.reason;
+      return NextResponse.json(remote.value);
     }
 
-    const data = await response.json();
-    return NextResponse.json(data);
+    const ownNumbers = new Set(ownItems.map(item => item.number));
+    const remoteItems = remote.value.data?.accepted ?? [];
+    return NextResponse.json({
+      ...remote.value,
+      data: {
+        ...remote.value.data,
+        accepted: [...ownItems, ...remoteItems.filter(item => !ownNumbers.has(item.number))],
+      },
+    });
   } catch (error) {
-    console.error('Error fetching packages:', error);
-    return NextResponse.json({ error: 'Failed to fetch packages' }, { status: 500 });
+    return errorResponse(error, 'Failed to fetch packages');
   }
 }
 
-// POST /api/packages - Register new package
+// POST /api/packages - Add a package: to our own tracker if a provider supports it, else to 17Track
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { number, carrier, tag, ...additionalParams } = body;
+    const { number, carrier, tag, ...params } = body;
 
     if (!number || !carrier) {
       return NextResponse.json(
@@ -57,72 +74,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Build the registration payload with additional carrier-specific parameters
-    const registrationPayload: Record<string, unknown> = {
-      number,
-      carrier,
-    };
-
-    // Only include tag if provided
-    if (tag) {
-      registrationPayload.tag = tag;
+    if (getParcel(number)) {
+      const error = { code: ALREADY_REGISTERED, message: `${number} is already being tracked.` };
+      return okResponse({ accepted: [], rejected: [{ number, error }] });
     }
 
-    // Include any additional carrier-specific parameters
-    // API v2.4 expects these as individual fields with specific naming conventions
-    const specialTrackingInfo: Record<string, string> = {};
-
-    Object.entries(additionalParams).forEach(([key, value]) => {
-      if (value !== undefined && value !== '') {
-        // Map parameter keys to API field names
-        switch (key) {
-          case 'postal_code':
-            // postal_code in additional-params.json → destination_postal_code in API
-            registrationPayload.destination_postal_code = value;
-            break;
-          case 'number_type':
-          case 'parameter':
-            // These go into special_tracking_info object
-            specialTrackingInfo[key] = String(value);
-            break;
-          default:
-            // All other fields pass through as-is (destination_country, phone_number_last_4, etc.)
-            registrationPayload[key] = value;
-            break;
-        }
-      }
-    });
-
-    // Add special_tracking_info if any special fields were provided
-    if (Object.keys(specialTrackingInfo).length > 0) {
-      registrationPayload.special_tracking_info = specialTrackingInfo;
+    const provider = findProvider({ trackingNumber: number, carrier, params });
+    if (!provider) {
+      return NextResponse.json(await registerWith17Track({ number, carrier, tag, params }));
     }
 
-    console.log(
-      'Registering package with payload:',
-      JSON.stringify([registrationPayload], null, 2)
-    );
-
-    const response = await fetch(`${API_BASE_URL}/track/${API_VERSION}/register`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        '17token': API_TOKEN || '',
-      },
-      body: JSON.stringify([registrationPayload]),
-    });
-
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `HTTP ${response.status}: ${response.statusText}` },
-        { status: response.status }
-      );
-    }
-
-    const data = await response.json();
-    return NextResponse.json(data);
+    createParcel({ trackingNumber: number, carrier, provider: provider.id, title: tag, params });
+    await waitBriefly(checkParcel(number));
+    return okResponse({ accepted: [{ number, carrier }], rejected: [] });
   } catch (error) {
-    console.error('Error registering package:', error);
-    return NextResponse.json({ error: 'Failed to register package' }, { status: 500 });
+    return errorResponse(error, 'Failed to register package');
   }
 }

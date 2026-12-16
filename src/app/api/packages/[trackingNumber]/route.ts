@@ -1,110 +1,92 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  changeCarrierOn17Track,
+  moveFrom17Track,
+  moveTo17Track,
+  removeParcel,
+} from '@/lib/server/handover';
+import { changeCarrier, getParcel, listEvents, setTitle } from '@/lib/server/parcels';
+import { findProvider } from '@/lib/server/providers';
+import { errorResponse, okResponse, toTrackInfo } from '@/lib/server/responses';
+import { call17Track } from '@/lib/server/seventeenTrack';
+import { checkParcel, waitBriefly } from '@/lib/server/tracker';
 
-const API_BASE_URL = 'https://api.17track.net';
-const API_VERSION = 'v2.4';
-const API_TOKEN = process.env.SEVENTEENTRACK_TOKEN;
+interface RouteContext {
+  params: Promise<{ trackingNumber: string }>;
+}
 
 // GET /api/packages/[trackingNumber] - Get tracking details
-export async function GET(
-  request: NextRequest,
-  { params }: { params: Promise<{ trackingNumber: string }> }
-) {
+// With ?refresh=1, parcels we track ourselves are checked with the carrier first
+export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
     const { trackingNumber } = await params;
 
-    const response = await fetch(`${API_BASE_URL}/track/${API_VERSION}/gettrackinfo`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        '17token': API_TOKEN || '',
-      },
-      body: JSON.stringify([{ number: trackingNumber }]),
-    });
-
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `HTTP ${response.status}: ${response.statusText}` },
-        { status: response.status }
-      );
+    if (getParcel(trackingNumber) && request.nextUrl.searchParams.has('refresh')) {
+      await waitBriefly(checkParcel(trackingNumber), 15_000);
     }
 
-    const data = await response.json();
-    return NextResponse.json(data);
+    const parcel = getParcel(trackingNumber);
+    if (parcel) {
+      const info = toTrackInfo(parcel, listEvents(trackingNumber));
+      return okResponse({ accepted: [info], rejected: [] });
+    }
+
+    return NextResponse.json(await call17Track('gettrackinfo', [{ number: trackingNumber }]));
   } catch (error) {
-    console.error('Error fetching package details:', error);
-    return NextResponse.json({ error: 'Failed to fetch package details' }, { status: 500 });
+    return errorResponse(error, 'Failed to fetch package details');
   }
 }
 
-// PATCH /api/packages/[trackingNumber] - Update package info (e.g., tag)
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: Promise<{ trackingNumber: string }> }
-) {
+// PATCH /api/packages/[trackingNumber] - Update the title ({ carrier, tag }) or the carrier
+// ({ carrier }). A new carrier can move the parcel between 17Track and our own tracker.
+export async function PATCH(request: NextRequest, { params }: RouteContext) {
   try {
     const { trackingNumber } = await params;
-    const body = await request.json();
+    const { carrier, tag } = await request.json();
+    const parcel = getParcel(trackingNumber);
 
-    const response = await fetch(`${API_BASE_URL}/track/${API_VERSION}/changeinfo`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        '17token': API_TOKEN || '',
-      },
-      body: JSON.stringify([
-        {
-          number: trackingNumber,
-          carrier: body.carrier,
-          items: {
-            tag: body.tag,
-          },
-        },
-      ]),
-    });
-
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `HTTP ${response.status}: ${response.statusText}` },
-        { status: response.status }
-      );
+    if (tag !== undefined) {
+      if (!parcel) {
+        return NextResponse.json(
+          await call17Track('changeinfo', [{ number: trackingNumber, carrier, items: { tag } }])
+        );
+      }
+      setTitle(trackingNumber, tag);
+      return okResponse({ accepted: [{ number: trackingNumber, carrier }], rejected: [] });
     }
 
-    const data = await response.json();
-    return NextResponse.json(data);
+    const provider = findProvider({ trackingNumber, carrier, params: parcel?.params ?? {} });
+    if (!provider) {
+      return parcel
+        ? okResponse(await moveTo17Track(parcel, carrier))
+        : NextResponse.json(await changeCarrierOn17Track(trackingNumber, carrier));
+    }
+
+    if (!parcel) {
+      await moveFrom17Track(trackingNumber, carrier, provider.id);
+    } else if (parcel.carrier !== carrier) {
+      changeCarrier(trackingNumber, carrier, provider.id);
+    }
+    await waitBriefly(checkParcel(trackingNumber));
+    return okResponse({ accepted: [{ number: trackingNumber, carrier }], rejected: [] });
   } catch (error) {
-    console.error('Error updating package info:', error);
-    return NextResponse.json({ error: 'Failed to update package info' }, { status: 500 });
+    return errorResponse(error, 'Failed to update package info');
   }
 }
 
 // DELETE /api/packages/[trackingNumber] - Delete package
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ trackingNumber: string }> }
-) {
+export async function DELETE(request: NextRequest, { params }: RouteContext) {
   try {
     const { trackingNumber } = await params;
+    const parcel = getParcel(trackingNumber);
 
-    const response = await fetch(`${API_BASE_URL}/track/${API_VERSION}/deletetrack`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        '17token': API_TOKEN || '',
-      },
-      body: JSON.stringify([{ number: trackingNumber }]),
-    });
-
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `HTTP ${response.status}: ${response.statusText}` },
-        { status: response.status }
-      );
+    if (!parcel) {
+      return NextResponse.json(await call17Track('deletetrack', [{ number: trackingNumber }]));
     }
 
-    const data = await response.json();
-    return NextResponse.json(data);
+    await removeParcel(parcel);
+    return okResponse({ accepted: [{ number: trackingNumber, carrier: parcel.carrier }] });
   } catch (error) {
-    console.error('Error deleting package:', error);
-    return NextResponse.json({ error: 'Failed to delete package' }, { status: 500 });
+    return errorResponse(error, 'Failed to delete package');
   }
 }

@@ -39,6 +39,7 @@ export default function Home() {
     packages,
     loading,
     error,
+    warning,
     refreshing,
     refresh,
     addPackage,
@@ -72,6 +73,17 @@ export default function Home() {
     await deletePackage(trackingNumber);
   };
 
+  const handleUpdateCarrier = async (carrierCode: number) => {
+    if (!selectedPackage) return;
+    try {
+      await updatePackageCarrier(selectedPackage, carrierCode);
+    } catch {
+      return; // usePackages shows the error
+    }
+    updateDetailsCarrier(carrierCode);
+    await refreshDetails(); // The new carrier has its own history
+  };
+
   const handleCloseDetails = () => {
     window.history.pushState(null, '', '/');
     setSelectedPackage(null);
@@ -93,6 +105,7 @@ export default function Home() {
             onRefresh={refresh}
             loading={loading}
             error={error}
+            warning={warning}
             refreshing={refreshing}
           />
         </div>
@@ -111,12 +124,7 @@ export default function Home() {
                 updateDetailsTitle(title);
               }
             }}
-            onUpdateCarrier={carrierCode => {
-              if (selectedPackage) {
-                updatePackageCarrier(selectedPackage, carrierCode);
-                updateDetailsCarrier(carrierCode);
-              }
-            }}
+            onUpdateCarrier={handleUpdateCarrier}
           />
         </div>
       </div>
@@ -144,12 +152,7 @@ export default function Home() {
                   updateDetailsTitle(title);
                 }
               }}
-              onUpdateCarrier={carrierCode => {
-                if (selectedPackage) {
-                  updatePackageCarrier(selectedPackage, carrierCode);
-                  updateDetailsCarrier(carrierCode);
-                }
-              }}
+              onUpdateCarrier={handleUpdateCarrier}
             />
           </div>
         </div>

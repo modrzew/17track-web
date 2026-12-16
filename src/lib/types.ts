@@ -76,6 +76,7 @@ export interface TrackInfoDetailed {
   register_time?: string;
   track_time?: string;
   tag?: string | null;
+  provider?: string; // Set when we track the parcel ourselves instead of through 17Track
 }
 
 // Legacy format (keeping for backwards compatibility)
@@ -103,6 +104,7 @@ export interface Package {
   updatedAt: string; // ISO date string - when 17Track last pulled data from carrier (track_time)
   lastFetchedAt: string; // ISO date string - when WE last fetched this data (for cache expiry)
   lastEvent?: TrackingEvent;
+  provider?: string; // Built-in provider that tracks this parcel; unset for 17Track parcels
   destination?: string;
   origin?: string;
 }
@@ -196,10 +198,25 @@ export interface TrackListItem {
   register_time: string;
   track_time: string;
   tag?: string | null;
+  provider?: string; // Set when we track the parcel ourselves instead of through 17Track
+  // Extra fields given at registration
+  destination_postal_code?: string | null;
+  destination_country?: string | null;
+  phone_number?: string | null;
+  phone_number_last_4?: string | null;
+  cpf_or_cnpj?: string | null;
+  ship_date?: string | null;
+  special_tracking_info?: { number_type?: string | null; parameter?: string | null } | null;
 }
 
 export interface GetTrackListResponse {
   accepted: TrackListItem[];
+  partial?: boolean; // 17Track couldn't be reached, so only our own parcels are included
+}
+
+// Response of POST /api/packages/sync
+export interface SyncResponse {
+  migrated: string[]; // Tracking numbers moved from 17Track to a built-in provider
 }
 
 export interface GetTrackInfoResponse {

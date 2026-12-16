@@ -30,6 +30,9 @@ jobs:
       - name: Run TypeScript type check
         run: bun run type-check
 
+      - name: Run tests
+        run: bun run test
+
       - name: Check code formatting
         run: bun run format:check
 
