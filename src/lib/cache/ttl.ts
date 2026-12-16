@@ -15,19 +15,3 @@ export function isCacheFresh(lastFetchedAt: string | undefined): boolean {
 
   return age < CACHE_TTL;
 }
-
-/**
- * Check if any item in an array has fresh cache
- */
-export function hasAnyCacheFresh(items: Array<{ lastFetchedAt: string }>): boolean {
-  if (items.length === 0) return false;
-
-  // Check the most recently fetched item
-  const mostRecent = items.reduce((latest, item) => {
-    const latestTime = new Date(latest.lastFetchedAt).getTime();
-    const itemTime = new Date(item.lastFetchedAt).getTime();
-    return itemTime > latestTime ? item : latest;
-  });
-
-  return isCacheFresh(mostRecent.lastFetchedAt);
-}

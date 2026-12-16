@@ -39,8 +39,13 @@ export function usePackageDetails(trackingNumber: string | null) {
           if (showLoader) setLoading(false);
         }
 
-        // 2. Check if cache is fresh (< 30 minutes old)
-        const cacheFresh = isCacheFresh(cached?.lastFetchedAt);
+        // 2. Check if cache is fresh (< 30 minutes old). Parcels we track ourselves are always
+        // reloaded: that only reads our own database. The list knows first if one was moved there.
+        const listed = await packageStorage.getPackage(currentTrackingNumber);
+        if (!isActive) return;
+
+        const isOwnParcel = Boolean(cached?.provider || listed?.provider);
+        const cacheFresh = !isOwnParcel && isCacheFresh(cached?.lastFetchedAt);
 
         // 3. Only fetch from API if cache is stale or force refresh
         if (!cacheFresh || forceRefresh || !cached) {
@@ -113,7 +118,7 @@ export function usePackageDetails(trackingNumber: string | null) {
     const currentTrackingNumber = trackingNumber;
 
     try {
-      const response = await track17Api.getTrackInfo([currentTrackingNumber]);
+      const response = await track17Api.getTrackInfo([currentTrackingNumber], true);
 
       // Only update if still viewing the same package
       if (trackingNumber !== currentTrackingNumber) return;

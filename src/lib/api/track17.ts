@@ -1,3 +1,4 @@
+import { toStatusName } from '../status';
 import { PackageStatus } from '../types';
 import type {
   ApiResponse,
@@ -7,6 +8,7 @@ import type {
   GetTrackListResponse,
   GetTrackInfoResponse,
   ChangeInfoResponse,
+  SyncResponse,
   TrackListItem,
   TrackingEvent,
   Package,
@@ -112,7 +114,14 @@ class Track17Api {
     return response.data;
   }
 
-  async getTrackInfo(trackingNumbers: string[]): Promise<GetTrackInfoResponse> {
+  // Moves parcels that have a built-in provider from 17Track to our own tracker
+  async syncPackages(): Promise<SyncResponse> {
+    const response = await this.request<SyncResponse>('/api/packages/sync', { method: 'POST' });
+    return response.data;
+  }
+
+  // refresh: also ask the carrier for news, if we track the parcel ourselves
+  async getTrackInfo(trackingNumbers: string[], refresh = false): Promise<GetTrackInfoResponse> {
     if (trackingNumbers.length === 0) {
       return { accepted: [], rejected: [] };
     }
@@ -124,7 +133,7 @@ class Track17Api {
     }
 
     const response = await this.request<GetTrackInfoResponse>(
-      `/api/packages/${encodeURIComponent(trackingNumbers[0])}`,
+      `/api/packages/${encodeURIComponent(trackingNumbers[0])}${refresh ? '?refresh=1' : ''}`,
       { method: 'GET' }
     );
     return response.data;
@@ -174,16 +183,7 @@ class Track17Api {
 
   // Helper to convert package_status string to enum
   static parsePackageStatus(status: string): PackageStatus {
-    const statusMap: Record<string, PackageStatus> = {
-      NotFound: PackageStatus.NotFound,
-      InTransit: PackageStatus.InTransit,
-      PickUp: PackageStatus.PickUp,
-      Undelivered: PackageStatus.Undelivered,
-      Delivered: PackageStatus.Delivered,
-      Alert: PackageStatus.Alert,
-      Expired: PackageStatus.Expired,
-    };
-    return statusMap[status] || PackageStatus.NotFound;
+    return PackageStatus[toStatusName(status)];
   }
 
   // Helper method to convert TrackListItem (from /gettracklist) to Package
@@ -197,6 +197,7 @@ class Track17Api {
       createdAt: item.register_time || now,
       updatedAt: item.track_time || now, // When 17Track last pulled data from carrier
       lastFetchedAt: now, // When WE fetched this data from API
+      provider: item.provider,
       lastEvent: item.latest_event_info
         ? {
             a: item.latest_event_info,
@@ -257,6 +258,7 @@ class Track17Api {
       createdAt: trackInfo.register_time || now,
       updatedAt: trackInfo.track_time || now, // When 17Track last pulled data from carrier
       lastFetchedAt: now, // When WE fetched this data from API
+      provider: trackInfo.provider,
       lastEvent: events[0],
       trackingHistory: events,
     };

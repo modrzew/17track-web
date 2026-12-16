@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Next.js 15 web application for tracking parcels using the 17Track API. It features a client-side React application with server-side API proxying, IndexedDB caching, and a responsive UI with Tailwind CSS.
+This is a Next.js 15 web application for tracking parcels. Carriers with a built-in provider are tracked by the server itself (SQLite, background polling, ntfy notifications); all others go through the 17Track API. It features a client-side React application with server-side API routes, IndexedDB caching, and a responsive UI with Tailwind CSS.
 
 ## Development Commands
 
@@ -25,6 +25,9 @@ bun run lint
 
 # Type check
 bun run type-check
+
+# Run tests
+bun run test
 
 # Format code
 bun run format
@@ -51,7 +54,7 @@ docker-compose up -d
 docker build -t 17track-web .
 
 # Run with environment variables
-docker run -p 3000:3000 -e SEVENTEENTRACK_TOKEN=your_token 17track-web
+docker run -p 3000:3000 -e SEVENTEENTRACK_TOKEN=your_token -v tracker-data:/app/data 17track-web
 ```
 
 ## Architecture
@@ -62,15 +65,17 @@ docker run -p 3000:3000 -e SEVENTEENTRACK_TOKEN=your_token 17track-web
 - **Styling**: Tailwind CSS 4
 - **Build Tool**: Turbopack
 - **TypeScript**: Strict mode enabled
+- **Database**: SQLite through `node:sqlite`, which works in both Node (`next dev`) and Bun (production)
 
 ### Project Structure
 
 ```
 src/
+├── instrumentation.ts      # Starts the background scheduler with the server
 ├── app/                    # Next.js App Router pages
 │   ├── page.tsx           # Main home page (client component)
 │   ├── [trackingNumber]/  # Dynamic route for direct package links
-│   └── api/               # API routes (server-side proxy to 17Track)
+│   └── api/               # API routes (our own tracker + proxy to 17Track)
 ├── components/            # React components
 ├── hooks/                 # Custom React hooks
 │   ├── usePackages.ts    # Package list management
@@ -82,19 +87,40 @@ src/
 │   ├── cache/
 │   │   ├── storage.ts    # IndexedDB operations
 │   │   └── ttl.ts        # Cache freshness logic (30 min TTL)
+│   ├── server/           # Server-only code, never import from components or hooks
+│   │   ├── providers/    # Built-in carriers; read README.md there before adding one
+│   │   ├── db.ts         # SQLite connection and schema migrations
+│   │   ├── parcels.ts    # All queries for parcels and their events
+│   │   ├── tracker.ts    # Checks one parcel and stores the result
+│   │   ├── scheduler.ts  # Runs due checks every minute
+│   │   ├── notifications.ts  # ntfy outbox
+│   │   ├── handover.ts   # Moves parcels between 17Track and our tracker
+│   │   └── seventeenTrack.ts # Server-side 17Track client
+│   ├── status.ts         # Maps 17Track status names to PackageStatus
 │   └── types.ts          # TypeScript type definitions
 ```
 
 ### Data Flow
 
-1. **Package List**: `usePackages` hook → loads from IndexedDB cache → checks freshness (30 min) → fetches from `/api/packages` if stale
-2. **Package Details**: `usePackageDetails` hook → similar cache-first strategy → fetches from `/api/packages/[trackingNumber]`
+1. **Package List**: `usePackages` hook → shows IndexedDB cache → always fetches `/api/packages`, which merges our parcels with 17Track's → calls `/api/packages/sync`
+2. **Package Details**: `usePackageDetails` hook → shows IndexedDB cache → fetches from `/api/packages/[trackingNumber]` if it's one of our own parcels or the cache is older than 30 min
 3. **API Proxying**: All 17Track API calls go through Next.js API routes to keep the API token server-side
 4. **Rate Limiting**: Client-side rate limiter enforces ~3 requests/second to 17Track API
 
+### Built-in Tracking
+
+- **Which tracker**: `findProvider()` decides by carrier and tracking number. A parcel is in our database or at 17Track, not both; `on_17track` marks a copy at 17Track that still has to be deleted
+- **Adding**: `POST /api/packages` stores supported parcels in SQLite and never registers them with 17Track. It also deletes any copy already there
+- **Changing the carrier**: can move a parcel either way. Title and parcel-level fields (postcode, phone, ...) are kept, history and carrier-specific fields are not
+- **Moving**: `POST /api/packages/sync` runs when the app is opened. It copies supported parcels and their history here first, then deletes them from 17Track
+- **Checking**: the scheduler picks parcels whose `next_check_at` has passed, one at a time per provider. Failures back off up to 6 hours. Delivered parcels and those without news for 30 days are no longer checked
+- **Notifying**: updates are queued in the same transaction that stores them, then sent to ntfy and retried for 24 hours. A parcel's first check never notifies
+- **Process-wide state** goes through `singleton()`, because Next.js bundles `instrumentation.ts` and the routes separately
+- **Schema changes**: append to `MIGRATIONS` in `db.ts`, never edit an existing entry
+
 ### Key Architecture Patterns
 
-- **Cache-first strategy**: Always load from IndexedDB immediately, then refresh from API only if cache is stale (> 30 minutes)
+- **Cache-first strategy**: Always load from IndexedDB immediately, then refresh from the API
 - **Optimistic UI**: Display cached data instantly while fetching updates in the background
 - **API token security**: 17Track API token stored in `.env.local` and only accessed server-side
 - **Client-side state**: URL reflects selected package (e.g., `/AB123456789US`) with browser history support
@@ -108,11 +134,14 @@ src/
 
 ### API Integration
 
-**17Track API Routes** (server-side):
-- `GET /api/packages` → proxies to `POST /track/v2.4/gettracklist`
-- `POST /api/packages` → proxies to `POST /track/v2.4/register`
-- `GET /api/packages/[trackingNumber]` → proxies to `POST /track/v2.4/gettrackinfo`
-- `DELETE /api/packages/[trackingNumber]` → proxies to `POST /track/v2.4/deletetrack`
+API routes answer from our database for parcels we track ourselves, in 17Track's response format plus a `provider` field. For all others they proxy to 17Track (server-side):
+- `GET /api/packages` → `POST /track/v2.4/gettracklist`
+- `POST /api/packages` → `POST /track/v2.4/register`
+- `POST /api/packages/sync` → moves supported parcels out of 17Track
+- `GET /api/packages/[trackingNumber]` → `POST /track/v2.4/gettrackinfo` (`?refresh=1` checks our own parcels with the carrier first)
+- `PATCH /api/packages/[trackingNumber]` → `POST /track/v2.4/changeinfo` (title) or `changecarrier`
+- `DELETE /api/packages/[trackingNumber]` → `POST /track/v2.4/deletetrack`
+- `GET /api/active-packages` → all undelivered packages in a simplified format
 
 All API routes handle authentication via `SEVENTEENTRACK_TOKEN` environment variable.
 
@@ -135,7 +164,9 @@ SEVENTEENTRACK_TOKEN=your_api_token_here
 CARRIERS_URL=https://res.17track.net/asset/carrier/info/apicarrier.all.json
 ```
 
-For Docker deployments, set `SEVENTEENTRACK_TOKEN` as an environment variable. The `CARRIERS_URL` is only used at build time.
+`.env.example` also lists the optional settings for built-in tracking: database path, polling interval, ntfy and the dummy tracker.
+
+For Docker deployments, set `SEVENTEENTRACK_TOKEN` as an environment variable and mount a volume at `/app/data`. The `CARRIERS_URL` is only used at build time.
 
 ## Path Aliases
 

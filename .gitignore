@@ -13,6 +13,9 @@
 # production
 /build
 
+# parcel database
+/data/
+
 # misc
 .DS_Store
 *.pem
