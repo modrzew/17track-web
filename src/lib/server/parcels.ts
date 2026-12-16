@@ -131,6 +131,17 @@ export function listEvents(trackingNumber: string): ParcelEvent[] {
   }));
 }
 
+/** The event that was stored last for a source, or null if there is none */
+export function getLastStoredEvent(trackingNumber: string, source: string): ParcelEvent | null {
+  const row = getDb()
+    .prepare(
+      `SELECT occurred_at AS occurredAt, description, location FROM events
+       WHERE tracking_number = ? AND source = ? ORDER BY id DESC LIMIT 1`
+    )
+    .get(trackingNumber, source) as ParcelEvent | undefined;
+  return row ?? null;
+}
+
 /** Adds events the parcel doesn't have yet and returns those. Expects oldest first. */
 export function insertEvents(
   trackingNumber: string,

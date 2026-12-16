@@ -159,6 +159,40 @@ test('the first check fills in history silently, later updates notify once', asy
   ]);
 });
 
+test('an event without a time is stored once, when it is first seen', async () => {
+  createParcel({
+    trackingNumber: 'A',
+    carrier: SUPPORTED,
+    provider: 'test',
+    importedEvents: [{ occurredAt: ago(2 * HOUR), description: 'Imported', location: '' }],
+  });
+  const report = (description: string) => {
+    track = async () => ({ status: 'InTransit', events: [{ description }] });
+  };
+  const descriptions = () => listEvents('A').map(event => event.description);
+
+  report('On its way');
+  await check('A');
+  const [first] = listEvents('A');
+  assert.ok(Date.now() - new Date(first.occurredAt).getTime() < 5000);
+  await check('A');
+  assert.deepEqual(descriptions(), ['On its way', 'Imported']);
+  assert.deepEqual(sent, []);
+
+  report('With courier');
+  await check('A');
+  await check('A');
+  assert.deepEqual(descriptions(), ['With courier', 'On its way', 'Imported']);
+  assert.equal(sent.length, 1);
+
+  // Going back to an earlier state is news again
+  await new Promise(resolve => setTimeout(resolve, 2)); // Never in the same millisecond
+  report('On its way');
+  await check('A');
+  assert.deepEqual(descriptions(), ['On its way', 'With courier', 'On its way', 'Imported']);
+  assert.equal(sent.length, 2);
+});
+
 test('a notification ntfy refuses is sent later', async () => {
   addParcel('A');
   await check('A');

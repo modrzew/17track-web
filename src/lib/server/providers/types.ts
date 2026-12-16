@@ -11,8 +11,12 @@ export interface TrackingRequest {
 }
 
 export interface ProviderEvent {
-  /** When it happened: ISO 8601 with an offset or Z, never a bare local time */
-  time: string;
+  /**
+   * When it happened: ISO 8601 with an offset or Z, never a bare local time.
+   * Leave it out if the carrier only tells the current state and not since when. The event is then
+   * stored with the time it was first seen, and again only after something else was reported.
+   */
+  time?: string;
   description: string;
   location?: string;
 }

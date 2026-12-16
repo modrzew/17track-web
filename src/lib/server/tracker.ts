@@ -3,6 +3,7 @@ import { transaction } from './db';
 import { flushNotifications, queueNotification } from './notifications';
 import {
   deleteImportedEventsSince,
+  getLastStoredEvent,
   getParcel,
   insertEvents,
   listEvents,
@@ -50,17 +51,23 @@ async function fetchResult(
   ]);
 }
 
-/** Validates a provider's events and puts them oldest first. */
-function normalizeEvents(result: TrackingResult | null): ParcelEvent[] {
+/** Validates a provider's events, dates those without a time and puts them oldest first. */
+function normalizeEvents(parcel: Parcel, result: TrackingResult | null): ParcelEvent[] {
+  const last = getLastStoredEvent(parcel.trackingNumber, parcel.provider);
   return (result?.events ?? [])
     .map(event => {
+      const description = event.description.trim();
+      const location = event.location?.trim() ?? '';
+      if (event.time === undefined) {
+        // Keeping the time of an unchanged event makes it a known one
+        const unchanged = last?.description === description && last.location === location;
+        const occurredAt = unchanged ? last.occurredAt : new Date().toISOString();
+        return { occurredAt, description, location };
+      }
+
       const time = new Date(event.time);
       if (isNaN(time.getTime())) throw new Error(`Invalid event time "${event.time}"`);
-      return {
-        occurredAt: time.toISOString(),
-        description: event.description.trim(),
-        location: event.location?.trim() ?? '',
-      };
+      return { occurredAt: time.toISOString(), description, location };
     })
     .reverse()
     .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
@@ -114,7 +121,7 @@ async function runCheck(trackingNumber: string): Promise<void> {
   const pollInterval = getPollInterval(provider);
   try {
     const result = await fetchResult(parcel, provider);
-    store(parcel, result, normalizeEvents(result), pollInterval);
+    store(parcel, result, normalizeEvents(parcel, result), pollInterval);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const delay = Math.min(pollInterval * 2 ** parcel.failureCount, MAX_RETRY_DELAY_MS);
