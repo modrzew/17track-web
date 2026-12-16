@@ -1,6 +1,12 @@
 import { toStatusName } from '@/lib/status';
-import type { ChangeInfoResponse, TrackInfoDetailed, TrackListItem } from '@/lib/types';
+import type {
+  ApiResponse,
+  ChangeInfoResponse,
+  TrackInfoDetailed,
+  TrackListItem,
+} from '@/lib/types';
 import {
+  changeCarrier,
   createParcel,
   deleteParcel,
   getParcel,
@@ -16,13 +22,15 @@ import {
   call17Track,
   deleteFrom17Track,
   extractParams,
+  find17TrackParcel,
   getTrackInfo,
   is17TrackConfigured,
+  keepParcelParams,
   listAll17TrackParcels,
   registerWith17Track,
 } from './seventeenTrack';
 import { singleton } from './singleton';
-import { waitBriefly } from './tracker';
+import { checkParcel, waitBriefly } from './tracker';
 
 function toIsoTime(value: string | null | undefined): string | undefined {
   const time = new Date(value ?? '');
@@ -136,32 +144,50 @@ export async function removeParcel(parcel: Parcel): Promise<void> {
   deleteParcel(parcel.trackingNumber);
 }
 
+/**
+ * Makes sure 17Track has no copy of a parcel we just started tracking. Never fails: if 17Track
+ * can't be reached, the parcel stays flagged and the copy is deleted by a later sync or removal.
+ */
+export async function clearLeftoverCopy(trackingNumber: string): Promise<void> {
+  if (!getParcel(trackingNumber)?.on17Track) return;
+  try {
+    await deleteLeftoverCopy(trackingNumber);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : error;
+    console.error(`Could not delete ${trackingNumber} from 17Track, will retry: ${reason}`);
+  }
+}
+
 /** Takes over a 17Track parcel whose carrier was changed to one we support. */
-export async function moveFrom17Track(
-  trackingNumber: string,
+async function moveFrom17Track(
+  item: TrackListItem,
   carrier: number,
-  providerId: string
+  provider: string,
+  params: Record<string, string>
 ): Promise<void> {
-  const info = (await getTrackInfo([{ number: trackingNumber }])).accepted?.[0];
-  // The old history belongs to the wrong carrier, so only the title is kept
+  // Without the history, because that came from the wrong carrier
   createParcel({
-    trackingNumber,
+    trackingNumber: item.number,
     carrier,
-    provider: providerId,
-    title: info?.tag,
+    provider,
+    title: item.tag,
+    params,
     on17Track: true,
   });
-  // Not fatal: the next sync retries it
-  await deleteLeftoverCopy(trackingNumber).catch(error => console.error(error));
+  await clearLeftoverCopy(item.number);
 }
 
 /** Hands a parcel to 17Track after its carrier was changed to one we don't support. */
-export async function moveTo17Track(parcel: Parcel, carrier: number): Promise<ChangeInfoResponse> {
-  const { trackingNumber: number } = parcel;
+async function moveTo17Track(
+  parcel: Parcel,
+  carrier: number,
+  params: Record<string, string>
+): Promise<ChangeInfoResponse> {
+  const { trackingNumber: number, title: tag } = parcel;
   // Has to happen before registering, because it deletes the number under every carrier
   if (parcel.on17Track) await deleteLeftoverCopy(number);
 
-  const { code, msg, data } = await registerWith17Track({ number, carrier, tag: parcel.title });
+  const { code, msg, data } = await registerWith17Track({ number, carrier, tag, params });
   if (code !== 0) {
     return { accepted: [], rejected: [{ number, error: { code, message: msg ?? 'Rejected' } }] };
   }
@@ -172,6 +198,27 @@ export async function moveTo17Track(parcel: Parcel, carrier: number): Promise<Ch
   return { accepted: [{ number, carrier }], rejected: [] };
 }
 
-export function changeCarrierOn17Track(number: string, carrier: number) {
-  return call17Track<ChangeInfoResponse>('changecarrier', [{ number, carrier_new: carrier }]);
+/** Changes a parcel's carrier, moving it between 17Track and our own tracker if needed. */
+export async function changeParcelCarrier(
+  trackingNumber: string,
+  carrier: number
+): Promise<ApiResponse<ChangeInfoResponse>> {
+  const parcel = getParcel(trackingNumber);
+  const item = parcel ? undefined : await find17TrackParcel(trackingNumber);
+  const params = keepParcelParams(parcel?.params ?? (item ? extractParams(item) : {}));
+  const provider = findProvider({ trackingNumber, carrier, params });
+
+  if (parcel && !provider) {
+    return { code: 0, data: await moveTo17Track(parcel, carrier, params) };
+  }
+  if (parcel && provider) {
+    if (parcel.carrier !== carrier) changeCarrier(trackingNumber, carrier, provider.id, params);
+  } else if (item && provider) {
+    await moveFrom17Track(item, carrier, provider.id, params);
+  } else {
+    return call17Track('changecarrier', [{ number: trackingNumber, carrier_new: carrier }]);
+  }
+
+  await waitBriefly(checkParcel(trackingNumber));
+  return { code: 0, data: { accepted: [{ number: trackingNumber, carrier }], rejected: [] } };
 }

@@ -110,7 +110,8 @@ src/
 ### Built-in Tracking
 
 - **Which tracker**: `findProvider()` decides by carrier and tracking number. A parcel is in our database or at 17Track, not both; `on_17track` marks a copy at 17Track that still has to be deleted
-- **Adding**: `POST /api/packages` stores supported parcels in SQLite and never registers them with 17Track
+- **Adding**: `POST /api/packages` stores supported parcels in SQLite and never registers them with 17Track. It also deletes any copy already there
+- **Changing the carrier**: can move a parcel either way. Title and parcel-level fields (postcode, phone, ...) are kept, history and carrier-specific fields are not
 - **Moving**: `POST /api/packages/sync` runs when the app is opened. It copies supported parcels and their history here first, then deletes them from 17Track
 - **Checking**: the scheduler picks parcels whose `next_check_at` has passed, one at a time per provider. Failures back off up to 6 hours. Delivered parcels and those without news for 30 days are no longer checked
 - **Notifying**: updates are queued in the same transaction that stores them, then sent to ntfy and retried for 24 hours. A parcel's first check never notifies

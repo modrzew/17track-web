@@ -8,9 +8,12 @@ process.env.NTFY_URL = 'http://ntfy.test';
 process.env.NTFY_TOPIC = 'parcels';
 process.env.APP_URL = 'http://app.test';
 
+import { NextRequest } from 'next/server';
+import { DELETE, PATCH } from '@/app/api/packages/[trackingNumber]/route';
+import { POST } from '@/app/api/packages/route';
 import type { TrackListItem } from '@/lib/types';
 import { getDb } from './db';
-import { migrateSupportedParcels, moveFrom17Track, moveTo17Track, removeParcel } from './handover';
+import { migrateSupportedParcels, removeParcel } from './handover';
 import { flushNotifications } from './notifications';
 import { changeCarrier, createParcel, getParcel, listEvents, listDueParcels } from './parcels';
 import { providers } from './providers';
@@ -28,6 +31,7 @@ let track: () => Promise<TrackingResult | null>;
 let remote: TrackListItem[];
 let remoteEvents: Record<string, Array<{ time_utc: string; description: string }>>;
 let deletesFail: boolean;
+let pagingIgnored: boolean;
 let ntfyStatus: number;
 let sent: Array<Record<string, unknown>>;
 let calls: string[];
@@ -54,16 +58,20 @@ function respondAs17Track(endpoint: string, body: never): unknown {
 
   switch (endpoint) {
     case 'gettracklist': {
-      const { page_no } = body as { page_no: number };
+      const { page_no = 1, number } = body as { page_no?: number; number?: string };
+      const found = remote.filter(item => !number || item.number === number);
+      const start = pagingIgnored ? 0 : (page_no - 1) * 40;
       return {
         code: 0,
-        page: { page_total: Math.ceil(remote.length / 40) },
-        data: { accepted: remote.slice((page_no - 1) * 40, page_no * 40) },
+        page: { page_total: Math.ceil(found.length / 40) },
+        data: { accepted: found.slice(start, start + 40) },
       };
     }
     case 'gettrackinfo': {
       assert.ok(parcels.length <= 40);
-      const accepted = remote.filter(matches).map(({ number, carrier, tag }) => ({
+      // Like the real one, this leaves out parcels without any tracking info
+      const known = remote.filter(item => matches(item) && item.latest_event_info);
+      const accepted = known.map(({ number, carrier, tag }) => ({
         number,
         carrier,
         tag,
@@ -76,14 +84,18 @@ function respondAs17Track(endpoint: string, body: never): unknown {
       if (deletesFail) return { code: -1, msg: 'down', data: {} };
       const accepted = remote.filter(matches);
       remote = remote.filter(item => !matches(item));
-      return { code: 0, data: { accepted, rejected: [] } };
+      const rejected = parcels
+        .filter(({ number }) => !accepted.some(item => item.number === number))
+        .map(({ number }) => ({ number, error: { code: -18019902, message: 'Not registered' } }));
+      return { code: 0, data: { accepted, rejected } };
     }
     case 'register': {
       const { number, carrier } = parcels[0];
-      remote.push(remoteItem(number, { carrier }));
+      remote.push(remoteItem(number, parcels[0]));
       return { code: 0, data: { accepted: [{ number, carrier }], rejected: [] } };
     }
   }
+  if (endpoint === 'changecarrier') return { code: 0, data: { accepted: parcels, rejected: [] } };
   throw new Error(`Unexpected 17Track call: ${endpoint}`);
 }
 
@@ -105,6 +117,7 @@ beforeEach(async () => {
   remote = [];
   remoteEvents = {};
   deletesFail = false;
+  pagingIgnored = false;
   ntfyStatus = 200;
   sent = [];
   calls = [];
@@ -237,7 +250,7 @@ test('a result that arrives after the parcel was deleted or moved is discarded',
   let finish!: (result: TrackingResult) => void;
   track = () => new Promise(resolve => (finish = resolve));
   const running = checkParcel('A');
-  changeCarrier('A', 99, 'other');
+  changeCarrier('A', 99, 'other', {});
   finish({ status: 'Delivered', events: [{ time: ago(0), description: 'Old carrier' }] });
   await running;
   assert.equal(getParcel('A')?.status, 'NotFound');
@@ -314,7 +327,7 @@ test('if 17Track fails to delete, the parcel is safe here and the next sync clea
 
 test('changing the carrier moves a parcel to 17Track and back', async () => {
   addParcel('A');
-  await moveTo17Track(getParcel('A')!, UNSUPPORTED);
+  await patchCarrier('A', UNSUPPORTED);
   assert.equal(getParcel('A'), null);
   assert.deepEqual(
     remote.map(item => item.carrier),
@@ -322,7 +335,7 @@ test('changing the carrier moves a parcel to 17Track and back', async () => {
   );
 
   remote[0].tag = 'Buty';
-  await moveFrom17Track('A', SUPPORTED, 'test');
+  await patchCarrier('A', SUPPORTED);
   assert.equal(getParcel('A')?.title, 'Buty');
   assert.equal(getParcel('A')?.on17Track, false);
   assert.equal(remote.length, 0);
@@ -331,10 +344,106 @@ test('changing the carrier moves a parcel to 17Track and back', async () => {
 test('moving to 17Track clears a leftover copy before registering', async () => {
   createParcel({ trackingNumber: 'A', carrier: SUPPORTED, provider: 'test', on17Track: true });
   remote = [remoteItem('A')];
-  await moveTo17Track(getParcel('A')!, UNSUPPORTED);
+  await patchCarrier('A', UNSUPPORTED);
   assert.deepEqual(calls, ['deletetrack', 'register']);
   assert.deepEqual(
     remote.map(item => item.carrier),
     [UNSUPPORTED]
   );
+});
+
+const BASE = 'http://app.test/api/packages';
+const request = (method: string, url: string, body?: unknown) =>
+  new NextRequest(url, { method, body: body ? JSON.stringify(body) : undefined });
+const context = (trackingNumber: string) => ({ params: Promise.resolve({ trackingNumber }) });
+const patchCarrier = (number: string, carrier: number) =>
+  PATCH(request('PATCH', `${BASE}/${number}`, { carrier }), context(number));
+
+test('a parcel added while 17Track still has it does not return after being deleted', async () => {
+  remote = [remoteItem('A')];
+  await POST(request('POST', BASE, { number: 'A', carrier: SUPPORTED }));
+  assert.equal(remote.length, 0);
+  assert.equal(getParcel('A')?.on17Track, false);
+
+  // The same, but 17Track is down at the time
+  remote = [remoteItem('B')];
+  deletesFail = true;
+  await POST(request('POST', BASE, { number: 'B', carrier: SUPPORTED }));
+  assert.equal(getParcel('B')?.on17Track, true);
+  deletesFail = false;
+  await DELETE(request('DELETE', `${BASE}/B`), context('B'));
+  assert.deepEqual(await migrateSupportedParcels(), []);
+  assert.equal(getParcel('B'), null);
+});
+
+test('own parcels can be added and deleted while 17Track is down or not set up', async () => {
+  await POST(request('POST', BASE, { number: 'A', carrier: SUPPORTED }));
+  deletesFail = true;
+  assert.equal((await DELETE(request('DELETE', `${BASE}/A`), context('A'))).status, 200);
+  assert.equal(getParcel('A'), null);
+
+  const token = process.env.SEVENTEENTRACK_TOKEN;
+  delete process.env.SEVENTEENTRACK_TOKEN;
+  try {
+    calls = [];
+    await POST(request('POST', BASE, { number: 'B', carrier: SUPPORTED }));
+    assert.equal((await DELETE(request('DELETE', `${BASE}/B`), context('B'))).status, 200);
+    assert.deepEqual(calls, []);
+  } finally {
+    process.env.SEVENTEENTRACK_TOKEN = token;
+  }
+});
+
+test('changing the carrier keeps the title and the fields that describe the parcel', async () => {
+  // Nothing found yet, which is the usual reason to correct the carrier
+  remote = [
+    remoteItem('A', {
+      carrier: UNSUPPORTED,
+      tag: 'Lamp',
+      latest_event_info: '',
+      destination_postal_code: '00-001',
+      phone_number_last_4: '1234',
+      special_tracking_info: { number_type: '2' }, // Only means something to the old carrier
+    }),
+  ];
+  await patchCarrier('A', SUPPORTED);
+  assert.equal(getParcel('A')?.title, 'Lamp');
+  assert.deepEqual(getParcel('A')?.params, { postal_code: '00-001', phone_number_last_4: '1234' });
+
+  await patchCarrier('A', UNSUPPORTED);
+  assert.equal(getParcel('A'), null);
+  assert.equal(remote[0].tag, 'Lamp');
+  assert.equal(remote[0].destination_postal_code, '00-001');
+  assert.equal(remote[0].phone_number_last_4, '1234');
+});
+
+test('supports() sees the fields of a parcel whose carrier is changed', async () => {
+  const provider = providers.find(p => p.id === 'test')!;
+  provider.supports = ({ params }) => Boolean(params.postal_code);
+  try {
+    remote = [
+      remoteItem('WITH', { carrier: UNSUPPORTED, destination_postal_code: '00-001' }),
+      remoteItem('WITHOUT', { carrier: UNSUPPORTED }),
+    ];
+    await patchCarrier('WITH', SUPPORTED);
+    await patchCarrier('WITHOUT', SUPPORTED);
+    assert.ok(getParcel('WITH'));
+    assert.equal(getParcel('WITHOUT'), null);
+  } finally {
+    delete provider.supports;
+  }
+});
+
+test('if 17Track ignored page_no, sync would still end and say what it missed', async () => {
+  remote = Array.from({ length: 95 }, (_, i) => remoteItem(`P${i}`, { carrier: UNSUPPORTED }));
+  pagingIgnored = true;
+  const warnings: string[] = [];
+  const { warn } = console;
+  console.warn = (message: string) => warnings.push(message);
+  try {
+    assert.deepEqual(await migrateSupportedParcels(), []);
+  } finally {
+    console.warn = warn;
+  }
+  assert.match(warnings[0], /page 2 of 3/);
 });

@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  changeCarrierOn17Track,
-  moveFrom17Track,
-  moveTo17Track,
-  removeParcel,
-} from '@/lib/server/handover';
-import { changeCarrier, getParcel, listEvents, setTitle } from '@/lib/server/parcels';
-import { findProvider } from '@/lib/server/providers';
+import { changeParcelCarrier, removeParcel } from '@/lib/server/handover';
+import { getParcel, listEvents, setTitle } from '@/lib/server/parcels';
 import { errorResponse, okResponse, toTrackInfo } from '@/lib/server/responses';
 import { call17Track } from '@/lib/server/seventeenTrack';
 import { checkParcel, waitBriefly } from '@/lib/server/tracker';
@@ -21,7 +15,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
     const { trackingNumber } = await params;
 
-    if (getParcel(trackingNumber) && request.nextUrl.searchParams.has('refresh')) {
+    if (getParcel(trackingNumber) && request.nextUrl.searchParams.get('refresh') === '1') {
       await waitBriefly(checkParcel(trackingNumber), 15_000);
     }
 
@@ -43,31 +37,17 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
   try {
     const { trackingNumber } = await params;
     const { carrier, tag } = await request.json();
-    const parcel = getParcel(trackingNumber);
 
-    if (tag !== undefined) {
-      if (!parcel) {
-        return NextResponse.json(
-          await call17Track('changeinfo', [{ number: trackingNumber, carrier, items: { tag } }])
-        );
-      }
-      setTitle(trackingNumber, tag);
-      return okResponse({ accepted: [{ number: trackingNumber, carrier }], rejected: [] });
+    if (tag === undefined) {
+      return NextResponse.json(await changeParcelCarrier(trackingNumber, carrier));
     }
 
-    const provider = findProvider({ trackingNumber, carrier, params: parcel?.params ?? {} });
-    if (!provider) {
-      return parcel
-        ? okResponse(await moveTo17Track(parcel, carrier))
-        : NextResponse.json(await changeCarrierOn17Track(trackingNumber, carrier));
+    if (!getParcel(trackingNumber)) {
+      return NextResponse.json(
+        await call17Track('changeinfo', [{ number: trackingNumber, carrier, items: { tag } }])
+      );
     }
-
-    if (!parcel) {
-      await moveFrom17Track(trackingNumber, carrier, provider.id);
-    } else if (parcel.carrier !== carrier) {
-      changeCarrier(trackingNumber, carrier, provider.id);
-    }
-    await waitBriefly(checkParcel(trackingNumber));
+    setTitle(trackingNumber, tag);
     return okResponse({ accepted: [{ number: trackingNumber, carrier }], rejected: [] });
   } catch (error) {
     return errorResponse(error, 'Failed to update package info');

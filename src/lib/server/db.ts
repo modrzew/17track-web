@@ -50,15 +50,20 @@ function openDatabase(): DatabaseSync {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
 
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 
-  const { user_version: applied } = db.prepare('PRAGMA user_version').get() as {
-    user_version: number;
-  };
-  for (let version = applied; version < MIGRATIONS.length; version++) {
-    db.exec(`BEGIN; ${MIGRATIONS[version]} PRAGMA user_version = ${version + 1}; COMMIT;`);
+    const { user_version: applied } = db.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    for (let version = applied; version < MIGRATIONS.length; version++) {
+      db.exec(`BEGIN; ${MIGRATIONS[version]} PRAGMA user_version = ${version + 1}; COMMIT;`);
+    }
+    return db;
+  } catch (error) {
+    db.close(); // Also rolls back, and releases the lock so that the next attempt isn't blocked
+    throw error;
   }
-  return db;
 }
 
 // Opened on first use rather than on import, because `next build` imports the routes

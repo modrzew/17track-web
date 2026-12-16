@@ -200,16 +200,21 @@ export function markRemovedFrom17Track(trackingNumber: string): void {
 }
 
 /** Switches to another built-in provider and starts over: the old history was another carrier's. */
-export function changeCarrier(trackingNumber: string, carrier: number, provider: string): void {
+export function changeCarrier(
+  trackingNumber: string,
+  carrier: number,
+  provider: string,
+  params: Record<string, string>
+): void {
   transaction(() => {
     getDb().prepare('DELETE FROM events WHERE tracking_number = ?').run(trackingNumber);
     getDb()
       .prepare(
-        `UPDATE parcels SET carrier = ?, provider = ?, status = 'NotFound', last_checked_at = NULL,
-                next_check_at = ?, failure_count = 0, last_error = NULL
+        `UPDATE parcels SET carrier = ?, provider = ?, params = ?, status = 'NotFound',
+                last_checked_at = NULL, next_check_at = ?, failure_count = 0, last_error = NULL
          WHERE tracking_number = ?`
       )
-      .run(carrier, provider, new Date().toISOString(), trackingNumber);
+      .run(carrier, provider, JSON.stringify(params), new Date().toISOString(), trackingNumber);
   });
 }
 

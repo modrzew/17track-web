@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { clearLeftoverCopy } from '@/lib/server/handover';
 import { createParcel, getParcel, listParcels } from '@/lib/server/parcels';
 import { findProvider } from '@/lib/server/providers';
 import { errorResponse, okResponse, toTrackListItem } from '@/lib/server/responses';
@@ -36,23 +37,29 @@ export async function GET(request: NextRequest) {
     const page = parseInt(searchParams.get('page') || '1');
     const pageSize = parseInt(searchParams.get('page_size') || '40');
 
-    const [remote] = await Promise.allSettled([fetch17TrackList(page, pageSize)]);
+    let remote: ApiResponse<GetTrackListResponse> | undefined;
+    let failure: unknown;
+    try {
+      remote = await fetch17TrackList(page, pageSize);
+    } catch (error) {
+      failure = error;
+    }
 
     // Read after 17Track has answered, so a parcel being moved meanwhile can't be missing from both
     const ownItems = page === 1 ? listParcels().map(toTrackListItem) : [];
 
-    if (remote.status === 'rejected' || remote.value.code !== 0) {
+    if (remote?.code !== 0) {
       if (ownItems.length > 0) return okResponse({ accepted: ownItems, partial: true });
-      if (remote.status === 'rejected') throw remote.reason;
-      return NextResponse.json(remote.value);
+      if (!remote) throw failure;
+      return NextResponse.json(remote);
     }
 
     const ownNumbers = new Set(ownItems.map(item => item.number));
-    const remoteItems = remote.value.data?.accepted ?? [];
+    const remoteItems = remote.data?.accepted ?? [];
     return NextResponse.json({
-      ...remote.value,
+      ...remote,
       data: {
-        ...remote.value.data,
+        ...remote.data,
         accepted: [...ownItems, ...remoteItems.filter(item => !ownNumbers.has(item.number))],
       },
     });
@@ -84,8 +91,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(await registerWith17Track({ number, carrier, tag, params }));
     }
 
-    createParcel({ trackingNumber: number, carrier, provider: provider.id, title: tag, params });
-    await waitBriefly(checkParcel(number));
+    createParcel({
+      trackingNumber: number,
+      carrier,
+      provider: provider.id,
+      title: tag,
+      params,
+      // It may have been registered there before, which a sync hasn't picked up yet
+      on17Track: is17TrackConfigured(),
+    });
+    await Promise.all([clearLeftoverCopy(number), waitBriefly(checkParcel(number))]);
     return okResponse({ accepted: [{ number, carrier }], rejected: [] });
   } catch (error) {
     return errorResponse(error, 'Failed to register package');

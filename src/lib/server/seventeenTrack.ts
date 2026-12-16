@@ -59,7 +59,10 @@ async function getData<T>(endpoint: string, body: unknown): Promise<ApiResponse<
   return result;
 }
 
-/** Every parcel registered with 17Track, across all pages. */
+/**
+ * Every parcel registered with 17Track, across all pages. The parameter is `page_no`: 17Track's
+ * v2.4 docs don't mention the `page` that /api/packages and /api/active-packages send.
+ */
 export async function listAll17TrackParcels(): Promise<TrackListItem[]> {
   const items = new Map<string, TrackListItem>();
 
@@ -73,11 +76,21 @@ export async function listAll17TrackParcels(): Promise<TrackListItem[]> {
       items.set(`${item.number}/${item.carrier}`, item);
     }
 
-    // The second condition guards against looping if 17Track ever ignores page_no
-    if (pageNo >= (result.page?.page_total ?? 1) || items.size === sizeBefore) {
+    const pageTotal = result.page?.page_total ?? 1;
+    if (pageNo >= pageTotal) return [...items.values()];
+    if (items.size === sizeBefore) {
+      console.warn(
+        `17Track returned nothing new on page ${pageNo} of ${pageTotal}, stopping there`
+      );
       return [...items.values()];
     }
   }
+}
+
+/** Looks up one parcel. Unlike getTrackInfo, this includes parcels without tracking info yet. */
+export async function find17TrackParcel(number: string): Promise<TrackListItem | undefined> {
+  const { data } = await getData<GetTrackListResponse>('gettracklist', { number });
+  return data.accepted?.find(item => item.number === number);
 }
 
 export async function getTrackInfo(
@@ -124,11 +137,13 @@ export async function registerWith17Track(parcel: {
     payload.special_tracking_info = specialTrackingInfo;
   }
 
-  console.log('Registering package with payload:', JSON.stringify([payload], null, 2));
+  // Field names only: the values include phone numbers and postal codes
+  console.log(`Registering ${parcel.number} with 17Track: ${Object.keys(payload).join(', ')}`);
   return call17Track<RegisterTrackingResponse>('register', [payload]);
 }
 
-const PARAM_FIELDS = [
+// Extra fields that describe the parcel itself, named the same here and at 17Track
+const PARCEL_FIELDS = [
   'destination_country',
   'phone_number',
   'phone_number_last_4',
@@ -139,7 +154,7 @@ const PARAM_FIELDS = [
 /** The reverse of registerWith17Track's mapping: the extra fields stored with a parcel. */
 export function extractParams(item: TrackListItem): Record<string, string> {
   const params: Record<string, string> = {};
-  for (const field of PARAM_FIELDS) {
+  for (const field of PARCEL_FIELDS) {
     if (item[field]) params[field] = item[field];
   }
   if (item.destination_postal_code) params.postal_code = item.destination_postal_code;
@@ -150,4 +165,13 @@ export function extractParams(item: TrackListItem): Record<string, string> {
     params.parameter = item.special_tracking_info.parameter;
   }
   return params;
+}
+
+/**
+ * The params that stay valid under another carrier. Others, such as number_type or client_code,
+ * only mean something to the carrier they were entered for.
+ */
+export function keepParcelParams(params: Record<string, string>): Record<string, string> {
+  const kept: readonly string[] = ['postal_code', ...PARCEL_FIELDS];
+  return Object.fromEntries(Object.entries(params).filter(([key]) => kept.includes(key)));
 }
