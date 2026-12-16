@@ -1,9 +1,11 @@
 import { dummyProvider } from './dummy';
+import { inpostProvider } from './inpost';
 import type { TrackingProvider, TrackingRequest } from './types';
 
 // Add new providers here. The first one that accepts a parcel wins.
 export const providers: TrackingProvider[] = [
   ...(process.env.ENABLE_DUMMY_TRACKER === 'true' ? [dummyProvider] : []),
+  inpostProvider,
 ];
 
 export function getProvider(id: string): TrackingProvider | undefined {
