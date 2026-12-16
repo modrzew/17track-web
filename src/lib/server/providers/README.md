@@ -46,6 +46,9 @@ parcel to 17Track again costs quota. So test `track()` against a real tracking n
 - Return the full history, newest first. Events are identified by time, description and location, so
   keep those stable between calls. A changed description shows up as a new event and notifies.
 - Event times need a UTC offset or `Z`. Convert the carrier's local times yourself.
+- If the carrier only tells the current state and not since when, return it as one event without a
+  `time`. It is stored with the time it was first seen. Never use the current time yourself: every
+  check would add an event and notify.
 - Pass `signal` to `fetch`. A check is abandoned after 30 seconds.
 - Only return `Delivered` when the parcel has reached the recipient, because checking stops then. It
   also stops after 30 days without a new event.

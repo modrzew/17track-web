@@ -1,3 +1,4 @@
+import { dhlPolandProvider } from './dhl-pl';
 import { dummyProvider } from './dummy';
 import { inpostProvider } from './inpost';
 import type { TrackingProvider, TrackingRequest } from './types';
@@ -6,6 +7,7 @@ import type { TrackingProvider, TrackingRequest } from './types';
 export const providers: TrackingProvider[] = [
   ...(process.env.ENABLE_DUMMY_TRACKER === 'true' ? [dummyProvider] : []),
   inpostProvider,
+  dhlPolandProvider,
 ];
 
 export function getProvider(id: string): TrackingProvider | undefined {

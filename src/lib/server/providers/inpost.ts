@@ -148,7 +148,7 @@ function mapStatus(status: string): { status: PackageStatusName; description: st
   return STATUSES[status] ?? { status: 'InTransit', description: status };
 }
 
-function toEvent(detail: ShipXEvent): ProviderEvent {
+function toEvent(detail: ShipXEvent): ProviderEvent & { time: string } {
   const status = typeof detail.status === 'string' ? detail.status : undefined;
   if (!status) throw new Error(`InPost event without a status: ${JSON.stringify(detail)}`);
 
